@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kleur Radar</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: "Segoe UI", Arial, sans-serif;
+    background: #1a1d29;
+    color: #eee;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .container {
+    text-align: center;
+    max-width: 480px;
+    width: 100%;
+  }
+
+  h1 {
+    font-size: 1.6rem;
+    margin-bottom: 12px;
+    letter-spacing: 1px;
+    color: #ffd166;
+  }
+
+  .hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #232739;
+    border-radius: 10px;
+    padding: 10px 16px;
+    margin-bottom: 12px;
+    font-size: 1.05rem;
+  }
+
+  .hud .label { font-size: 0.75rem; color: #9aa0b5; text-transform: uppercase; letter-spacing: 1px; }
+  .hud .value { font-size: 1.3rem; font-weight: 700; }
+  #timer.low { color: #ff6b6b; }
+
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    gap: 5px;
+    background: #232739;
+    padding: 8px;
+    border-radius: 10px;
+    aspect-ratio: 1;
+    width: 100%;
+  }
+
+  .cell {
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    aspect-ratio: 1;
+    transition: transform 0.08s;
+  }
+  .cell:hover { transform: scale(1.08); }
+  .cell.correct { animation: pop 0.25s; }
+  .cell.wrong { animation: shake 0.3s; }
+
+  @keyframes pop { 50% { transform: scale(1.25); } }
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-4px); }
+    75% { transform: translateX(4px); }
+  }
+
+  button.primary {
+    margin-top: 16px;
+    padding: 12px 32px;
+    font-size: 1.1rem;
+    font-weight: 700;
+    border: none;
+    border-radius: 10px;
+    background: #ffd166;
+    color: #1a1d29;
+    cursor: pointer;
+  }
+  button.primary:hover { background: #ffe29a; }
+
+  #message { margin-top: 12px; min-height: 1.5em; font-size: 1rem; }
+
+  #overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(20, 22, 34, 0.92);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10;
+  }
+  #overlay.hidden { display: none; }
+
+  .panel {
+    background: #232739;
+    padding: 32px 40px;
+    border-radius: 14px;
+    text-align: center;
+    max-width: 340px;
+  }
+  .panel h2 { margin-bottom: 10px; color: #ffd166; }
+  .panel p { margin-bottom: 8px; line-height: 1.5; }
+  .panel .big { font-size: 2rem; font-weight: 700; }
+  .panel .record { color: #6bd68b; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>KLEUR RADAR</h1>
+  <div class="hud">
+    <div><div class="label">Score</div><div class="value" id="score">0</div></div>
+    <div><div class="label">Ronde</div><div class="value" id="round">1</div></div>
+    <div><div class="label">Tijd</div><div class="value" id="timer">30</div></div>
+  </div>
+  <div id="grid"></div>
+  <div id="message">Klik op het blokje met een andere tint!</div>
+</div>
+
+<div id="overlay">
+  <div class="panel">
+    <h2 id="overlayTitle">Kleur Radar</h2>
+    <p id="overlayText">Vind het blokje met de afwijkende tint.<br>Goed: +1 punt. Fout: &minus;1 punt.<br>Je hebt 30 seconden!</p>
+    <p id="overlayScore" class="big" style="display:none"></p>
+    <p id="overlayRecord" class="record" style="display:none"></p>
+    <button class="primary" id="startBtn">Start</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const SIZE = 9;
+  const CELLS = SIZE * SIZE;
+  const GAME_SECONDS = 30;
+  const BASE_DELTA = 60;   // startkleurverschil (uit 255)
+  const MIN_DELTA = 12;    // minimum, net zichtbaar
+  const DECAY_PER_POINT = 1.6;
+
+  const grid = document.getElementById("grid");
+  const scoreEl = document.getElementById("score");
+  const roundEl = document.getElementById("round");
+  const timerEl = document.getElementById("timer");
+  const messageEl = document.getElementById("message");
+  const overlay = document.getElementById("overlay");
+  const overlayTitle = document.getElementById("overlayTitle");
+  const overlayText = document.getElementById("overlayText");
+  const overlayScore = document.getElementById("overlayScore");
+  const overlayRecord = document.getElementById("overlayRecord");
+  const startBtn = document.getElementById("startBtn");
+
+  let score = 0;
+  let round = 1;
+  let oddIndex = -1;
+  let timerId = null;
+  let timeLeft = GAME_SECONDS;
+  let playing = false;
+
+  let highScore = 0;
+  try {
+    highScore = parseInt(localStorage.getItem("kleurRadarHighScore") || "0", 10) || 0;
+  } catch (e) { /* localStorage niet beschikbaar */ }
+
+  function randomHsl() {
+    const h = Math.floor(Math.random() * 360);
+    const s = 45 + Math.random() * 25;   // 45–70%
+    const l = 45 + Math.random() * 10;   // 45–55%
+    return { h: h, s: s, l: l };
+  }
+
+  function currentDelta() {
+    return Math.max(MIN_DELTA, BASE_DELTA - score * DECAY_PER_POINT);
+  }
+
+  function nextRound() {
+    round++;
+    roundEl.textContent = round;
+
+    const base = randomHsl();
+    const delta = currentDelta();
+    const lighter = Math.random() < 0.5;
+    const odd = {
+      h: base.h,
+      s: base.s,
+      l: Math.min(96, Math.max(4, base.l + (lighter ? delta : -delta)))
+    };
+
+    oddIndex = Math.floor(Math.random() * CELLS);
+
+    for (let i = 0; i < CELLS; i++) {
+      const c = grid.children[i];
+      c.style.background = i === oddIndex ? hsl(odd) : hsl(base);
+      c.className = "cell";
+    }
+  }
+
+  function hsl(c) {
+    return "hsl(" + c.h + ", " + c.s + "%, " + c.l + "%)";
+  }
+
+  function onCellClick(e) {
+    if (!playing) return;
+    const idx = parseInt(e.currentTarget.dataset.index, 10);
+    if (idx === oddIndex) {
+      score++;
+      e.currentTarget.className = "cell correct";
+      messageEl.textContent = "Goed! +1";
+      scoreEl.textContent = score;
+      setTimeout(nextRound, 180);
+    } else {
+      score--;
+      e.currentTarget.className = "cell wrong";
+      messageEl.textContent = "Fout! \u22121";
+      scoreEl.textContent = score;
+    }
+  }
+
+  function tick() {
+    timeLeft--;
+    timerEl.textContent = timeLeft;
+    timerEl.classList.toggle("low", timeLeft <= 5);
+    if (timeLeft <= 0) endGame();
+  }
+
+  function startGame() {
+    score = 0;
+    round = 1;
+    timeLeft = GAME_SECONDS;
+    scoreEl.textContent = "0";
+    roundEl.textContent = "1";
+    timerEl.textContent = GAME_SECONDS;
+    timerEl.classList.remove("low");
+    messageEl.textContent = "Klik op het blokje met een andere tint!";
+    overlay.classList.add("hidden");
+
+    grid.innerHTML = "";
+    for (let i = 0; i < CELLS; i++) {
+      const btn = document.createElement("button");
+      btn.className = "cell";
+      btn.dataset.index = i;
+      btn.addEventListener("click", onCellClick);
+      grid.appendChild(btn);
+    }
+
+    playing = true;
+    nextRound();
+    timerId = setInterval(tick, 1000);
+  }
+
+  function endGame() {
+    playing = false;
+    clearInterval(timerId);
+    const isRecord = score > highScore;
+    if (isRecord) {
+      highScore = score;
+      try { localStorage.setItem("kleurRadarHighScore", String(highScore)); } catch (e) { }
+    }
+    overlayTitle.textContent = "Tijd is om!";
+    overlayText.textContent = "";
+    overlayScore.style.display = "block";
+    overlayScore.textContent = "Score: " + score;
+    overlayRecord.style.display = "block";
+    overlayRecord.textContent = isRecord ? "Nieuw record!" : "High score: " + highScore;
+    startBtn.textContent = "Opnieuw";
+    overlay.classList.remove("hidden");
+  }
+
+  startBtn.addEventListener("click", startGame);
+})();
+</script>
+</body>
+</html>
